@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Packs this folder into Spooky Scan.zip, with the original game, unpacked, in the folder
+# Game, for playing on another computer of yours:
+#   ./make-zip "Spooky Scan.apk" "Spooky Scan.ipa" [FOLDER FOR THE ZIP]
+set -euo pipefail
+
+title="Spooky Scan"
+here="$(cd "$(dirname "$0")" && pwd)"
+to="$here/dist"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/Game" "$work/nix"
+found=""
+
+for file in "$@"; do
+  if [ -d "$file" ]; then to="$(cd "$file" && pwd)"; continue; fi
+  # Only the original game, unchanged; nothing else ends up in there by accident.
+  # The Android app is made new each time, so it has no checksum
+  if [ "$(basename "$file")" = "Spooky Scan.apk" ]; then cp "$file" "$work/Game/"; found=yes; continue; fi
+  case "$(sha256sum "$file" | cut -d' ' -f1)" in
+    8fd3c402815f190de7e5ab56a7ad90b884ae0766cd19701aa5abb8056c6cbe88) cp "$file" "$work/Game/""Spooky Scan.ipa" ;;
+    *) echo "make-zip: $file is not the original game" >&2; exit 1 ;;
+  esac
+  found=yes
+done
+[ -n "$found" ] || { echo 'Usage: ./make-zip "Spooky Scan.apk" "Spooky Scan.ipa" [FOLDER]' >&2; exit 2; }
+chmod -R u+rwX,go+rX "$work/Game"
+
+cd "$here"
+cp README.md LICENSE spooky-scan icon.png package.nix flake.nix flake.lock make-zip "$work/"
+cp nix/module.nix "$work/nix/"
+cp -r android "$work/"
+cp ipa2apk.py "$work/"
+mkdir -p "$to"
+rm -f "$to/$title.zip"
+(cd "$work" && zip -qr9 "$to/$title.zip" .)
+echo "$to/$title.zip"
