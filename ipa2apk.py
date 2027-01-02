@@ -81,6 +81,9 @@ def convert_rules(body, used, leave_out):
                 used["expression"].update(expressions(condition, event))
                 actions += not condition
                 kept.append(event)
+            if rule[3] and not actions:  # the engine crashes at rules that do nothing
+                pos += step
+                continue
             if actions != rule[3]:
                 length = 14 + sum(map(len, kept))
                 rule = struct.pack("<hBB", -length, rule[2], actions) + rule[4:14] + b"".join(kept)
@@ -231,7 +234,12 @@ def complete(base, others, used):
                     cases.append((code, name))
                     break
             else:
-                unknown.append((what, code))
+                name = what == "action" and own_action(base, code)
+                if name:
+                    cases.append((code, name))
+                    report.append(name)
+                else:
+                    unknown.append((what, code))
         merged += f"\n.method public static {what}(I)L{file};\n    .locals 1\n"
         for code, name in cases:
             merged += (f"    const v0, {code:#x}\n    if-ne p0, v0, :not_{code & 0xffffffff:x}\n    new-instance v0, L{name};\n"
@@ -245,6 +253,75 @@ def complete(base, others, used):
                             f"    move-result-object {place[1]}\n    :known\n" + base.text(file)[place.start():])
     base.texts["Merged"] = merged
     return unknown, report
+
+
+# Actions for sounds that the engine can do, but that no Android game by Scott Cawthon has: what is
+# left is only to call it. For pausing everything, it has functions as well, but they start sounds
+# again that never stopped. So this leaves it to Android, except for the sounds played from a file.
+EACH_CHANNEL = """
+    iget-object v0, p1, LRunLoop/CRun;->rhApp:LApplication/CRunApp;
+    iget-object v0, v0, LApplication/CRunApp;->soundPlayer:LApplication/CSoundPlayer;
+    iget-object v1, v0, LApplication/CSoundPlayer;->soundPool:Landroid/media/SoundPool;
+    invoke-virtual {v1}, Landroid/media/SoundPool;->%s()V
+    iget-object v1, v0, LApplication/CSoundPlayer;->channels:[LBanks/CSoundChannel;
+    array-length v2, v1
+    const/4 v3, 0x0
+    :next
+    if-ge v3, v2, :end
+    aget-object v0, v1, v3
+    add-int/lit8 v3, v3, 0x1
+    iget-object v0, v0, LBanks/CSoundChannel;->currentSound:LBanks/CSound;
+    if-eqz v0, :next
+    iget v4, v0, LBanks/CSound;->soundID:I
+    if-gez v4, :next%s
+    invoke-virtual {v0}, LBanks/CSound;->%s()V
+    goto :next
+    :end
+    return-void
+"""
+OWN_ACTIONS = {
+    24 << 16 | 0xFFFE: ("PAUSEALLCHANNELS", EACH_CHANNEL % ("autoPause", "", "pause")),
+    25 << 16 | 0xFFFE: ("RESUMEALLCHANNELS", EACH_CHANNEL % ("autoResume", """
+    iget-boolean v4, v0, LBanks/CSound;->bPaused:Z
+    if-eqz v4, :next""", "start")),
+    32 << 16 | 0xFFFE: ("SETCHANNELFREQ", """
+    iget-object v0, p1, LRunLoop/CRun;->rhApp:LApplication/CRunApp;
+    iget-object v0, v0, LApplication/CRunApp;->soundPlayer:LApplication/CSoundPlayer;
+    iget-object v1, p0, LActions/CAct;->evtParams:[LParams/CParam;
+    const/4 v2, 0x0
+    aget-object v2, v1, v2
+    check-cast v2, LParams/CParamExpression;
+    invoke-virtual {p1, v2}, LRunLoop/CRun;->get_EventExpressionInt(LParams/CParamExpression;)I
+    move-result v2
+    add-int/lit8 v2, v2, -0x1
+    const/4 v3, 0x1
+    aget-object v3, v1, v3
+    check-cast v3, LParams/CParamExpression;
+    invoke-virtual {p1, v3}, LRunLoop/CRun;->get_EventExpressionInt(LParams/CParamExpression;)I
+    move-result v3
+    invoke-virtual {v0, v2, v3}, LApplication/CSoundPlayer;->setFrequencyChannel(II)V
+    return-void
+"""),
+}
+
+
+def own_action(engine, code):
+    """The name of a class for this action, or None"""
+    if code not in OWN_ACTIONS:
+        return None
+    name, body = OWN_ACTIONS[code]
+    name = "Actions/OWN_" + name
+    text = (f".class public L{name};\n.super LActions/CAct;\n\n.method public constructor <init>()V\n    .locals 0\n"
+            "    invoke-direct {p0}, LActions/CAct;-><init>()V\n    return-void\n.end method\n\n"
+            f".method public execute(LRunLoop/CRun;)V\n    .locals 5{body}.end method\n")
+    if not all(engine.member(*place) for place in references(text) if place[0] != name):
+        return None
+    # Some fields are only meant for classes in the same folder
+    for other, member in references(text):
+        if ":" in member and other != name:
+            engine.texts[other] = re.sub(r"^\.field (?!public|private|protected)(?=[^\n]*\b" + re.escape(member) + r"(\s|$))", ".field public ", engine.text(other), flags=re.M)
+    engine.texts[name] = text
+    return name
 
 
 def without_store(engine):

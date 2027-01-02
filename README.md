@@ -196,8 +196,8 @@ python3 ipa2apk.py --portrait "Spooky Scan.ipa" "Spooky Scan.apk" \
 
 This needs Python 3, `apktool` and `openssl`, and those Android games, which are not in the git
 repository or the zip. The pictures, sounds and rules of the game stay as they are (three actions
-for sounds, which no Android engine knows, are left out); only the way they are stored changes a
-little.
+for sounds, which the other Android games don't have, are added to the engine); only the way they
+are stored changes a little.
 
 ### The Android machine
 
